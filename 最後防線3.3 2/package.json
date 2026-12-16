@@ -1,0 +1,13 @@
+{
+  "name": "the-last-line-arcade",
+  "version": "3.3.0",
+  "private": true,
+  "description": "最後防線 · 一至四人的合作與生存競賽",
+  "scripts": {
+    "start": "node server.cjs",
+    "check": "node --check server.cjs && node --check engine.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
