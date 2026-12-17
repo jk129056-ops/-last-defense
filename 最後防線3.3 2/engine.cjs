@@ -21,13 +21,17 @@ const maps=[
  ['螢光密林','噬月花后','遠離毒藤花叢','#9bff61'],
  ['流沙王陵','流沙蠍王','避開流沙陷阱','#ffd079'],
  ['雷霆雲城','雷鳴獅鷲','注意雷擊落點','#7cbdff'],
- ['日蝕王座','日蝕龍皇','避開暗星爆裂','#ff609a']
+ ['日蝕王座','日蝕龍皇','避開暗星爆裂','#ff609a'],
+ ['機關鐘塔','黃銅時守','離開齒輪陷阱','#ffc15b'],
+ ['霓晶礦坑','裂晶魔后','閃開晶石爆裂','#7dfaff'],
+ ['幽冥燈市','百鬼燈主','小心鬼火灼傷','#ff83ab']
 ];
+const routesPool=[0,1,2,3,4,5,6,7,10,11,12,8];
 const finals=[['日蝕龍皇','#ff6185'],['冥海女帝','#76fcff'],['星核泰坦','#ffe27b']];
 function bossName(map,wave){return map===9?finals[Math.floor((wave-1)/10)%3][0]:maps[map][1];}
 const terrain=[
  [2,65,.38,15],[2,94,4.5,0],[3,63,1.6,13],[1,49,.85,17],[2,76,3.4,7],
- [3,88,3.5,0],[3,58,2.3,8],[2,91,2.9,0],[4,52,.39,19],[3,77,.86,18]
+ [3,88,3.5,0],[3,58,2.3,8],[2,91,2.9,0],[4,52,.39,19],[3,77,.86,18],[3,71,.58,15],[3,85,.45,16],[4,64,.71,14]
 ];
 function levelOf(xp){return Math.min(10,1+Math.floor(Math.sqrt(Math.max(0,xp)/55)));}
 const powerups = {
@@ -69,28 +73,31 @@ class Battle {
   constructor(config, sound = ()=>{}) {
     this.config={...config};
     this.sound=sound;
-    this.race=config.mode==='race';
+    this.trial=config.mode==='trial';this.contest=config.mode==='contest';
+    this.race=config.mode==='race'||this.contest;
+    this.ranked=this.trial||this.contest;
+    if(this.trial)config=this.config={...config,humans:1,bots:0};
     this.humans=config.humans;
-    this.map=Number.isInteger(config.map)&&config.map>=0&&config.map<9?config.map:0; this.online=!!config.online;
+    this.map=routesPool.includes(config.map)?config.map:0; this.online=!!config.online;
     this.zoneWait=6; this.zones=[]; this.turrets=[]; this.arcs=[];
     this.stack=upgrades.map(()=>0); this.serial=0;
     const count=config.humans+config.bots;
     this.players=Array.from({length:count}, (_,i)=>{
       const angle=i*TAU/count+Math.PI;
       const role=config.roles?.[i]??[0,2,3,4][i],spec=roles[role];
-      const rank=(this.race||this.online||i>=this.humans)?1:clamp(config.ranks?.[role]||1,1,10);
+      const rank=(this.race||this.ranked||this.online||i>=this.humans)?1:clamp(config.ranks?.[role]||1,1,10);
       const max=spec.hp+(rank-1)*4;
       return {
-        id:i,role,max,rank,skill:0,rounds:0,stumble:0,pulseWait:10,aidWait:0,frost:0,ice:0,charge:35,active:0,slow:0,drone:0,deploy:2,uses:0,glow:0, name:i<this.humans?'P'+(i+1):'CPU'+(i-this.humans+1),
+        id:i,role,max,rank,score:0,stages:0,pointsRemainder:0,fall:0,fallX:0,fallY:0,medWait:3,skill:0,rounds:0,stumble:0,pulseWait:10,aidWait:0,frost:0,ice:0,charge:35,active:0,slow:0,drone:0,deploy:2,uses:0,glow:0, name:i<this.humans?'P'+(i+1):'CPU'+(i-this.humans+1),
         cpu:i>=this.humans, x:640+(count>1?105*Math.cos(angle):0), y:395+(count>2?92*Math.sin(angle):0),
         hp:max, kills:0, survived:0, aim:i%2?Math.PI:0, moving:false,
         dx:i%2?-1:1, dy:0, fire:0, flash:0, dash:0, cooldown:0, safe:.8,
-        rapid:0, split:0, shield:0, think:0, ai:{x:0,y:0}
+        rapid:0, split:0, deflectCD:0,shield:0, think:0, ai:{x:0,y:0}
       };
     });
     this.damage=12; this.interval=.157; this.cool=4.2; this.speed=207;
     this.radius=124;
-    this.time=0; this.state='play'; this.wave=0; this.shake=0;
+    this.time=0;this.aidTimer=0; this.state='play'; this.wave=0; this.shake=0;
     this.enemies=[]; this.shots=[]; this.drops=[]; this.sparks=[]; this.texts=[]; this.rings=[];
     this.kills=0;this.nextDrop=9;this.saved=false;
     this.beginWave();
@@ -107,15 +114,15 @@ class Battle {
     this.bossName=bossName(this.map,w);resetFloor(this);
     this.domain=null;this.returned=[];this.shown=new Set();this.fields=[];this.quake=null;
     this.bossWave=false;this.phase='pack';this.warning=0;this.cleared=w-1;
-    this.intervalSpawn=Math.max(.24,.66/(1+.105*(w-1)))/(1+.59*(n-1));
-    this.total=Math.round((11+Math.min(24,w*1.75))*(1+.57*(n-1)));
+    this.total=Math.round((29+Math.min(29,w*2))*(1+.54*(n-1)));
+    this.intervalSpawn=(23+Math.min(13,w*1.2))/(this.total-2);
     this.left=this.total;
     this.zoneWait=5.5;this.elapsed=0;this.spawnWait=.65;this.rest=0;
     this.drops=[];this.zones=[];this.arcs=[];this.shots=[];this.texts=[];this.rings=[];this.sparks=[];this.turrets=[];
     this.players.forEach((p,i)=>{
       const a=i*TAU/this.players.length+Math.PI;
       p.x=640+(this.players.length>1?105*Math.cos(a):0);p.y=395+(this.players.length>1?92*Math.sin(a):0);
-      cancelPush(p);p.ice=0;p.frost=0;p.skill=skillLevel(this.cleared);p.stumble=0;p.fallLock=0;p.think=0;
+      cancelPush(p);p.fall=0;p.ice=0;p.frost=0;p.skill=skillLevel(this.cleared);p.stumble=0;p.fallLock=0;p.think=0;
       if(!p.hp)return;
       if(milestones.includes(this.cleared)){
         this.pop(p.x,p.y-23,roleSkills[p.role][p.skill-1][0],roles[p.role].color);
@@ -138,11 +145,11 @@ class Battle {
     }
     const w=this.wave,r=final?83:radius;
     const scale=1+.079*(w-1)+.0035*Math.max(0,w-9)**2;
-    const hp=boss?(325+64*w+2.7*w*w)*(final?2.67:1.19)*(1+.7*(this.living().length-1)):base*scale;
+    const hp=boss?(325+64*w+2.7*w*w)*(final?3.738:1.8445)*(1+.7*(this.living().length-1)):base*scale;
     const color=final?finals[(this.chapter-1)%3][1]:boss?maps[this.map][3]:col;
     const trait=boss?-1:this.map*4+beastKinds.indexOf(kind);
     this.enemies.push({id:++this.serial,trait,plates:trait===30?2:0,cast:rand(.12,.78),armor:0,
-      haste:0,phased:0,rush:0,wobble:0,wind:0,blast:0,locked:false,jumps:0,leap:4.4,stun:0,freeze:0,slow:0,rage:false,x,y,kind,r,hp,maxHp:hp,age:0,
+      haste:0,phased:0,rush:0,wobble:0,wind:0,blast:0,locked:false,jumps:0,leap:4.4,stun:0,freeze:0,slow:0,fury:0,chain:0,rage:false,x,y,kind,r,hp,maxHp:hp,age:0,
       speed:speed*Math.min(boss?1.52:2.1,1+(w-1)*.045)*rand(.92,1.07),
       damage:dmg+Math.floor((w-1)*1.04),color,angle:0,phase:rand(0,TAU),tier:1,volley:0,
       flash:0,fire:boss?.69:rand(.7,1.5),knock:0,knockAngle:0,entered:boss});
@@ -175,15 +182,16 @@ class Battle {
   waveCleared(){
     if(this.phase!=='boss'||!this.living().length||this.enemies.some(e=>e.kind==='boss'&&e.hp>0))return;
     this.domain=null;this.pits=[];
-    mend(this,0);this.fields=[];this.quake=null;this.cleared=this.wave;this.phase='clear';this.rest=1.45;
+    mend(this,0);this.fields=[];this.quake=null;this.cleared=this.wave;this.phase='clear';this.rest=this.contest?2.8:1.45;
     this.zones=[];this.turrets=[];this.shots=[];this.enemies=[];this.arcs=[];
     for(const p of this.players){
-      cancelPush(p);p.ice=p.frost=0;
+      cancelPush(p);p.ice=p.frost=p.fall=0;
+      if(p.hp>0){p.stages++;p.score+=this.final?1500:500;}
       if(!this.race&&!p.hp){
-        p.hp=10;p.shield=p.rapid=p.split=p.active=p.dash=p.slow=p.flash=0;
+        p.hp=Math.ceil(p.max*.4);p.shield=p.rapid=p.split=p.active=p.dash=p.slow=p.flash=0;
         p.moving=false;p.think=p.fire=p.stumble=0;p.safe=1.3;
         this.returned.push(p.id);
-        this.pop(p.x,p.y-20,'通關復活 · 10 HP','#91ffcf');
+        this.pop(p.x,p.y-20,'通關復活 · '+p.hp+' HP','#91ffcf');
         this.ring(p.x,p.y,colors[p.id],70);
       }
       if(p.hp>0){
@@ -193,11 +201,14 @@ class Battle {
     this.routes=[];
     // The last destination in each chapter is reserved for the greater boss.
     if((this.wave+1)%10===0)this.routes=[9];
-    else for(let i=1;i<=9;i++){
-      const dest=(this.map+i)%9;
+    else for(let i=1;i<=routesPool.length;i++){
+      const dest=routesPool[(routesPool.indexOf(this.map)+i)%routesPool.length];
       if(this.final||!this.visited.includes(dest))this.routes.push(dest);
     }
-    if(this.final)this.routes.sort((a,b)=>a-b);
+    if(this.final){
+      const recent=this.visited;
+      this.routes.sort((a,b)=>Number(recent.includes(a))-Number(recent.includes(b))||a-b);
+    }
     this.nextMap=this.routes[0];this.sound('win');
     if(!this.race){
       const limits=[Infinity,2,5,4,4,3,1,2,3,2,2,3];
@@ -211,7 +222,7 @@ class Battle {
     this.nextMap=dest;return true;
   }
   finish(){
-    if(this.state!=='upgrade'||!this.final)return;
+    if(this.state!=='upgrade'||(!this.final&&!this.trial))return;
     this.completed=true;this.state='over';this.sound('win');
   }
   improve(i,dest=this.nextMap){
@@ -231,13 +242,13 @@ class Battle {
       phase:this.phase,warning:this.warning,chapter:this.chapter,completed:!!this.completed,cleared:this.cleared,
       routes:this.routes,nextMap:this.nextMap,visited:this.visited,final:this.final,bossName:this.bossName,total:this.total,left:this.left,
       bossWave:this.bossWave,wave:this.wave,time:this.time,elapsed:this.elapsed,rest:this.rest,shake:this.shake,
-      race:this.race,map:this.map,kills:this.kills,cool:this.cool,interval:this.interval,stack:this.stack,choices:this.choices,
+      trial:this.trial,contest:this.contest,ranked:this.ranked,race:this.race,map:this.map,kills:this.kills,cool:this.cool,interval:this.interval,stack:this.stack,choices:this.choices,
       pits:this.pits,domain:this.domain,returned:this.returned,blocks:this.blocks,floorState:this.floorState,floorClock:this.floorClock,gaps:this.gaps,
       warningLength:this.warningLength,openLength:this.openLength,
       quake:this.quake,fields:this.fields,drops:this.drops,rings:this.rings,texts:this.texts,arcs:this.arcs,zones:this.zones,turrets:this.turrets,
-      enemies:this.enemies.map(({id,kind,x,y,angle,phase,flash,fire,r,hp,maxHp,color,rage,tier,freeze,slow,trait,locked,stun,guardMax,guard,glint,exposed,broken,wind,line,charging,rush,plates,armor,phased,haste})=>
-        ({id,kind,x:round(x),y:round(y),angle,phase,flash,fire,r,hp,maxHp,color,rage,tier,freeze,slow,trait,locked,stun,guardMax,guard,glint,exposed,broken,wind,line,charging,rush,plates,armor,phased,haste})),
-      shots:this.shots.map(s=>({x:round(s.x),y:round(s.y),vx:round(s.vx),vy:round(s.vy),style:s.style,bad:s.bad,color:s.color})),
+      enemies:this.enemies.map(({id,kind,x,y,angle,phase,flash,fire,r,hp,maxHp,color,rage,fury,chain,tier,freeze,slow,trait,locked,stun,guardMax,guard,glint,exposed,broken,wind,line,charging,rush,plates,armor,phased,haste})=>
+        ({id,kind,x:round(x),y:round(y),angle,phase,flash,fire,r,hp,maxHp,color,rage,fury,chain,tier,freeze,slow,trait,locked,stun,guardMax,guard,glint,exposed,broken,wind,line,charging,rush,plates,armor,phased,haste})),
+      shots:this.shots.map(s=>({x:round(s.x),y:round(s.y),vx:round(s.vx),vy:round(s.vy),heavy:s.heavy,style:s.style,bad:s.bad,color:s.color})),
       sparks:this.sparks.slice(-60).map(a=>({x:round(a.x),y:round(a.y),color:a.color,size:a.size,t:a.t}))};
   }
   energize(p,v){
@@ -315,7 +326,7 @@ class Battle {
       }
       z.t-=dt;
       for(const p of this.players){
-        if(!p.hp||(z.kind===3?Math.abs(p.x-z.x):dist(p,z))>z.r)continue;
+        if(!p.hp||protectedNow(this,p)||(z.kind===3?Math.abs(p.x-z.x):dist(p,z))>z.r)continue;
         if(!terrain[z.kind][3])p.slow=Math.max(.28,p.slow);
         else this.hurt(p,terrain[z.kind][3]);
       }
@@ -368,15 +379,23 @@ class Battle {
       announce(this,m);m.plates--;this.ring(m.x,m.y,'#a3e9ff',37);m.flash=.06;return;
     }
     const power=damage*(1+.018*(p.rank-1))*(p.role===4&&p.skill>=2&&(m.freeze>0||m.slow>0)?1.3:1);
-    if(m.guard>0){damageGuard(this,m,power*(1+.2*this.stack[11]),pulse);return;}
+    if(m.guard>0){
+      const before=m.guard;
+      damageGuard(this,m,power*(1+.2*this.stack[11]),pulse);
+      earnedDamage(p,before-m.guard);furyHit(m,(before-m.guard)*.65);
+      return;
+    }
+    const before=m.hp;
     m.hp-=power*(m.armor>0?.4:m.exposed>0?1.35:1);
+    if(m.kind==='boss')furyHit(m,before-Math.max(m.jumps?0:m.maxHp*.58,m.hp));
     // Reserve a first leap even when a full squad bursts down a boss in one volley.
     if(m.kind==='boss'&&!m.jumps&&m.hp<=m.maxHp*.58){
-      m.hp=Math.max(m.hp,m.maxHp*.58);
+      m.hp=Math.max(m.hp,m.maxHp*.58);earnedDamage(p,before-m.hp);
       if(this.domain?.k===7&&this.domain.age<2.44)m.pendingLeap=true;
       else beginLeap(this,m);
       return;
     }
+    if(m.kind==='boss')earnedDamage(p,before-Math.max(0,m.hp));
     if(p.role===4)m.slow=1.2;
     if(m.kind==='boss'&&m.hp>0&&this.final){
       const tier=m.hp<=m.maxHp/3?3:m.hp<=m.maxHp*2/3?2:1;
@@ -391,7 +410,7 @@ class Battle {
     }
     m.flash=.068;
     if(m.hp>0) return;
-    this.kills++;p.kills++;this.energize(p,2);
+    this.kills++;p.kills++;if(p.hp>0)p.score+=m.kind==='boss'?300:100;this.energize(p,2);
     const boss=m.kind==='boss';
     if(!boss)creatureDeath(this,m);
     this.sound('break');
@@ -409,7 +428,7 @@ class Battle {
     }
   }
   hurt(p,amount,seismic=false,prefix=''){
-    if((!seismic&&!prefix&&p.safe>0)||p.hp<=0||p.shield>0)return;
+    if((!seismic&&!prefix&&p.safe>0)||p.hp<=0||protectedNow(this,p))return;
     amount=Math.max(1,Math.round(amount*(p.role===1&&p.skill?.8:1)*(1-.06*this.stack[1])));
     p.hp=Math.max(0,p.hp-amount);this.energize(p,5);
     p.flash=.14;p.safe=.8;
@@ -446,7 +465,8 @@ class Battle {
     let threat=Infinity;
     const help=p.hp<p.max*.45?nearest(p,this.drops,d=>d.key==='repair'&&d.t>0):null;
     const loot=nearest(p,this.drops,d=>d.t>0&&(d.key!=='repair'||p.hp<p.max*.8));
-    const goal=help || (loot&&dist(loot,p)<(p.hp<50?550:260)?loot:null);
+    const patient=p.role===2&&!this.race?mostUrgent(this,p):null;
+    const goal=patient&&patient!==p&&dist(p,patient)>135?patient:help || (loot&&!reserveKit(this,p,loot)&&dist(loot,p)<(p.hp<50?550:260)?loot:null);
     if(goal) {
       const s=help?1.85:1.22;
       const k=s/Math.max(20,dist(p,goal));
@@ -493,18 +513,19 @@ class Battle {
     if(dodge.hold){vx=vy=0;}else{vx+=dodge.x;vy+=dodge.y;}
     const speed=rand(.54,.88)/Math.max(1,Math.hypot(vx,vy));
     const ult=p.charge>=100&&(p.role===2?
-      (this.race?[p]:this.players).some(a=>a.hp>0&&a.hp<a.max*.58):this.enemies.some(e=>e.kind==='boss')||this.enemies.length>=4||threat<65);
+      (this.race?[p]:this.players).some(a=>a.hp>0&&a.hp<a.max*(a.cpu?.58:.74)):this.enemies.some(e=>e.kind==='boss')||this.enemies.length>=4||threat<65);
     p.ai=steerAround(this,p,{ult,x:vx*speed,y:vy*speed,burst:!p.cooldown&&(dodge.burst||(danger>=2||threat<38)&&Math.random()<.63)});
     return p.ai;
   }
   move(p,u,dt){
     for(const k of ['ice','aidWait','stumble','fallLock','fire','flash','dash','cooldown','safe','rapid','split','shield','active','slow','drone','deploy','glow'])p[k]=Math.max(0,p[k]-dt);
     if(this.rest<=0){
+      cpuMedic(this,p,dt);
       this.energize(p,dt*3.8);
       if(u.ult)this.ultimate(p);
       this.helpers(p,dt);
     }
-    if(p.pushTime>0){applyPush(this,p,dt);if(!p.hp)return;u={x:0,y:0};}
+    if(p.pushTime>0){applyPush(this,p,dt);if(!p.hp||p.fall>0)return;u={x:0,y:0};}
     if(p.ice>0&&!p.shield)u={x:0,y:0};
     const speed=this.speed*roles[p.role].speed*(p.slow>0?.54:1);
     if(u.burst&&!p.cooldown&&this.rest<=0)this.dash(p,u);
@@ -518,8 +539,8 @@ class Battle {
       p.dx=u.x/len;p.dy=u.y/len;
     }
     p.x=clamp(p.x,66,1214);p.y=clamp(p.y,137,658);
-    settlePlayer(this,p);if(!p.hp)return;
-    for(const d of this.drops) if(d.t>0 && dist(d,p)<37+55*this.stack[9] && (d.key!=='repair'||p.hp<p.max)) this.collect(p,d);
+    settlePlayer(this,p);if(!p.hp||p.fall>0)return;
+    for(const d of this.drops) if(d.t>0 && dist(d,p)<37+55*this.stack[9] && (d.key!=='repair'||p.hp<p.max&&!reserveKit(this,p,d))) this.collect(p,d);
     const target=u.aim||nearest(p,this.enemies,m=>m.hp>0&&!m.locked&&!(m.phased>0));
     if(target){
       p.aim=Math.atan2(target.y-p.y,target.x-p.x);
@@ -544,6 +565,7 @@ class Battle {
     m.age+=dt;m.flash=Math.max(0,m.flash-dt);
     m.slow=Math.max(0,m.slow-dt);
     const boss=m.kind==='boss', orb=m.kind==='orb';
+    if(boss)furyStep(this,m,dt);
     if(boss&&!m.locked){
       for(const key of ['glint','broken','exposed'])m[key]=Math.max(0,(m[key]||0)-dt);
     }
@@ -574,11 +596,12 @@ class Battle {
       if(boss&&m.fire<=0){
         const final=boss&&this.final,rage=m.rage,w=this.wave;
         const phase=m.tier,turn=m.volley++;
-        m.fire=final?1.58-phase*.21:boss?(rage?1.23:1.75):2.22;
+        m.fire=m.chain?.68:final?1.49-phase*.195:rage?1.07:1.53;
         const kind=bossIndex(this);
         if(!turn||turn%4===0)this.pop(m.x,m.y-m.r*.55,signatures[kind][0],m.color);
-        let n=[10,8,9,12,7,9,10,8,11,14,16,12][kind]+(rage?2:0);
+        let n=[13,11,12,15,10,13,13,12,14,17,20,16,14,15,15][kind]+(rage?3:0);
         if(final&&phase===3)n+=4;
+        if(m.chain)n+=5;
         for(let i=0;i<n;i++){
           let angle=a+TAU*i/n,v=147;
           const centered=i-(n-1)/2;
@@ -595,10 +618,13 @@ class Battle {
             case 9:angle+=turn*.23;v=126+21*(i%3);break;
             case 10:angle=(i%2?1:-1)*turn*.22+TAU*i/n;v=i%2?158:112;break;
             case 11:angle=a+centered*(turn%2?.14:TAU/n);v=165;break;
+            case 12:angle=turn*.39+i*TAU/n;v=i%2?222:126;break;
+            case 13:angle=a+(i%3)*TAU/3+(Math.floor(i/3)-2)*.16;v=195;break;
+            case 14:angle=a+centered*.24;v=135+10*Math.abs(centered);break;
           }
-          v=Math.min(285,v+Math.min(w,18)*3);
+          v=Math.min(305,v*1.09+Math.min(w,18)*3);
           this.shots.push({x:m.x,y:m.y,vx:Math.cos(angle)*v,vy:Math.sin(angle)*v,
-            bad:true,damage:9+Math.ceil(w*.72)+(final?3:0),color:m.color,life:6,style:kind===1?'slow':undefined,age:0});
+            bad:true,heavy:true,damage:10+Math.ceil(w*.72)+(final?3:0),color:m.color,life:6,style:kind===1?'slow':undefined,age:0});
         }
       }
     }
@@ -622,15 +648,16 @@ class Battle {
   }
   projectile(s,dt){
     if(s.bad&&s.style)steer(this,s,dt);
+    if(s.bad&&s.heavy&&clipBolt(this,s,dt))return;
     s.x+=s.vx*dt;s.y+=s.vy*dt;s.life-=dt;
     if(s.x<0||s.x>1280||s.y<62||s.y>720){s.life=0;return;}
     if(s.bad){
       for(const p of this.players){
-        if(p.hp>0&&dist(s,p)<20){
+        if(p.hp>0&&!p.fall&&dist(s,p)<(s.heavy?24:20)){
           if(p.shield>0&&p.role===1&&p.skill>=2){
             this.assistShot(p,p,1.25);this.ring(p.x,p.y,'#93dcff',47,.22);
           }
-          if(!p.shield&&!p.safe){
+          if(!protectedNow(this,p)&&!p.safe){
             if(s.style==='slow'){p.slow=1.05;if(this.map===1)this.sound('crystal');}
             if(s.style==='curse')p.cooldown=Math.min(this.cool,p.cooldown+1.7);
           }
@@ -659,28 +686,38 @@ class Battle {
   step(dt,inputs){
     if(this.state!=='play')return;
     this.shake=Math.max(0,this.shake-dt*20);
+    for(const p of this.players)p.fall=Math.max(0,p.fall-dt);
     for(const a of this.sparks){a.x+=a.vx*dt;a.y+=a.vy*dt;a.vy+=190*dt;a.t-=dt;}
     for(const a of this.texts){a.y-=dt*44;a.t-=dt;}
     for(const a of this.rings)a.t-=dt;
     for(const a of this.arcs)a.t-=dt;
     for(const a of this.drops)a.t-=dt;
     for(const k of ['rings','texts','sparks','drops','arcs'])this[k]=this[k].filter(a=>a.t>0);
+    // Keep the decisive fall on screen before switching to the result panel.
+    if(this.ending){
+      if(this.players.some(p=>!p.hp&&p.fall>.22))return;
+      this.ending=false;this.state='over';return;
+    }
     if(this.phase==='clear'){
       this.rest=Math.max(0,this.rest-dt);
       if(this.rest===0){
-        if(this.race)this.beginWave();else this.state='upgrade';
+        if(this.contest&&this.final){this.completed=true;finishContest(this);}
+        else if(this.race)this.beginWave();else this.state='upgrade';
       }
       return;
     }
     this.time+=dt;this.elapsed+=dt;this.spawn(dt);floorStep(this,dt);
-    if(this.phase!=='warning'){this.environment(dt);fieldTick(this,dt);domainTick(this,dt);}
+    supportDefense(this,inputs,dt);
+    if(this.phase!=='warning'){this.environment(dt);fieldTick(this,dt);}
     for(const p of this.players){
       if(!p.hp)continue;
       p.survived=this.time;
+      if(p.fall>0)continue;
       this.move(p,p.cpu?this.computer(p,dt):inputs[p.id]||{x:0,y:0},dt);
     }
     if(this.rest>0)return;
     claimPads(this,activePads(this));
+    domainTick(this,dt);
     quakeTick(this,dt);
     for(let i=0;i<this.enemies.length;i++){
       const m=this.enemies[i];if(m.hp<=0)continue;
@@ -701,11 +738,15 @@ class Battle {
     this.shots=this.shots.filter(b=>b.life>0);
     this.enemies=this.enemies.filter(m=>m.hp>0);
     const alive=this.living();
-    if(alive.length<=(this.race?1:0)){
+    if(this.contest&&!alive.length)finishContest(this);
+    else if(alive.length<=(this.race&&!this.contest?1:0)){
       this.state='over';this.winner=alive[0]||null;
       this.sound(this.winner&&!this.winner.cpu?'win':'over');
     }else if(this.phase==='pack'&&!this.enemies.length&&!this.left)this.nextPhase();
     else if(this.phase==='boss'&&!this.enemies.some(m=>m.kind==='boss'))this.waveCleared();
+    if(this.state==='over'&&this.players.some(p=>!p.hp&&p.fall>.22)){
+      this.ending=true;this.state='play';
+    }
   }
 }
 
@@ -767,13 +808,13 @@ const signatures=[
  ['冥海逆流','順逆兩股浪潮交錯，留意背後。'],
  ['星核聚爆','寬扇與環形交替，及早切換位置。']
 ];
-const bossIndex=b=>b.final?9+(b.chapter-1)%3:b.map;
+const bossIndex=b=>b.final?9+(b.chapter-1)%3:b.map>9?b.map+2:b.map;
 const threatened=b=>b.quake&&b.quake.t>0;
 const coverAt=(p,q)=>q.covers.find(c=>(c.occupant==null||c.occupant===p.id)&&dist(p,c)<=c.r);
 const guarded=(p,q)=>p.shield>0||!!coverAt(p,q);
-const jumpDuration=1.32;
+const jumpDuration=1.06;
 function beginLeap(b,m){
-  const t=b.final?2.75:Math.max(2.85,3.32-b.wave*.05);
+  const t=m.chain?1.25:b.final?1.8:1.95;
   const turn=(b.wave+m.jumps)%2, x=640,y=398;
   const covers=[];
   // The cyan pads lie on the far side of physical columns relative to the epicentre.
@@ -820,6 +861,11 @@ function quakeTick(b,dt){
     claimPads(b,q);
     m.x=q.x;m.y=q.y;m.locked=false;m.knock=0;m.stun=.83;m.fire=.55;
     m.leap=b.final?(m.rage?3.25:4.6):m.rage?5:6.4;
+    if(m.chain){
+      m.chain--;m.stun=.29;m.fire=.34;
+      if(m.chain)m.leap=b.final?2.35:2.55;
+      else m.fury=0;
+    }
     for(const p of b.living()){
       if(guarded(p,q)){
         p.safe=Math.max(.65,p.safe);
@@ -863,7 +909,7 @@ function fieldTick(b,dt){
     }
     f.duration-=dt;
     for(const p of b.players){
-      if(!p.hp||dist(p,f)>f.r||p.shield>0)continue;
+      if(!p.hp||dist(p,f)>f.r||protectedNow(b,p))continue;
       if(f.style==='chill'||f.style==='web')p.slow=Math.max(.55,p.slow);
       if(f.damage>0)b.hurt(p,f.damage);
     }
@@ -909,11 +955,13 @@ function creatureTick(b,m,p,dt){
     m.rush-=dt;
     m.x=clamp(m.x+Math.cos(m.line)*m.v*dt,66,1214);
     m.y=clamp(m.y+Math.sin(m.line)*m.v*dt,135,660);
-    if(id===9&&m.trail<=0){skillField(b,m.x,m.y,32,'fire',.38,1.45,8);m.trail=.11;}
+    if((id===9||id===49)&&m.trail<=0){skillField(b,m.x,m.y,32,'fire',.38,1.45,8);m.trail=.11;}
     m.trail-=dt;
     if(m.rush<=0){
       if(id===17&&!m.returning){m.line+=Math.PI;m.rush=.39;m.returning=true;}
       if(id===33)skillField(b,m.x,m.y,70,'spark',.65,.23,14);
+      if(id===41)for(const s of [-1,1])hostile(b,m,m.line+s*1.57,221,'return',0,'#ffe586');
+      if(id===45)skillField(b,m.x,m.y,84,'chill',.5,1.5,9);
       if(id===34)for(const s of [-1,1])hostile(b,m,m.line+s*1.57,212,'plain',0,'#faff80');
       
     }
@@ -929,7 +977,7 @@ function creatureTick(b,m,p,dt){
   if(m.cast>0)return false;
   if(m.wind<=0){
     m.wind=.38;m.line=Math.atan2(p.y-m.y,p.x-m.x);
-    m.charging=[1,9,17,33,34].includes(id);
+    m.charging=[1,9,17,33,34,41,45,49].includes(id);
     if(m.charging)m.wind=.55;
     b.ring(m.x,m.y,m.color,m.r+17,m.wind);
     return true;
@@ -956,7 +1004,7 @@ function creatureTick(b,m,p,dt){
   const wind=push=>{
     b.ring(x,y,'#9effff',264,.5);
     for(const q of b.living()){
-      const l=dist(q,m);if(l>265||l<1||q.shield>0||q.dash>0)continue;
+      const l=dist(q,m);if(l>265||l<1||protectedNow(b,q)||q.dash>0)continue;
       q.x=clamp(q.x+push*(q.x-x)/l,66,1214);q.y=clamp(q.y+push*(q.y-y)/l,137,658);settlePlayer(b,q);
     }
   };
@@ -1010,6 +1058,18 @@ function creatureTick(b,m,p,dt){
     case 36:m.phased=.77;break;
     case 37:for(const s of [-1,0,1])shot(a+.35*s,251,'return');break;
     case 38:m.armor=m.blast=1.52;break;
+    case 40:for(const s of [-1,0,1])shot(a+s*.32,157,'return',s*.4);break;
+    case 41:charge(505,.51);break;
+    case 42:field(p,93,'spark',1.12,.4,17);field(m,72,'spark',1.31,.34,15);break;
+    case 43:for(const k of [-1,1])circleShots(5,149,'curve',k*.75,.31*k);break;
+    case 44:for(const s of [-3,-1,1,3])shot(a+s*.15,211,'slow');break;
+    case 45:charge(552,.42);break;
+    case 46:m.armor=1.4;circleShots(7,196,'bounce');break;
+    case 47:for(let i=0;i<5;i++)field({x:p.x+(i?113*Math.cos(i*Math.PI/2):0),y:p.y+(i?113*Math.sin(i*Math.PI/2):0)},41,'chill',.84,.42,11);break;
+    case 48:m.phased=.67;for(const k of [-1,1])shot(a+k*.88,124,'home');break;
+    case 49:charge(385,.72);break;
+    case 50:wind(123);circleShots(6,138,'plain');break;
+    case 51:for(const s of [-1,1])shot(a+s*1.57,154,'curve',s*1.12,{x:p.x+s*144,y:p.y-62});break;
     case 39:
       b.ring(p.x,p.y,tint,155,.66);
       for(let i=0;i<8;i++){
@@ -1023,7 +1083,7 @@ function creatureTick(b,m,p,dt){
 // Plating blocks all damage to the core. Each rebuild is smaller than the initial shell.
 function raiseGuard(b,m,initial=false){
   const scale=1+.7*(b.living().length-1);
-  m.guardMax=Math.ceil(Math.max(168*scale,m.maxHp*(b.final?.18:.27))*(initial?1:.58));
+  m.guardMax=Math.ceil(Math.max(278*scale,m.maxHp*(b.final?.31:.45))*(initial?1:.7));
   m.guard=m.guardMax;m.exposed=0;m.broken=0;
   m.stun=0;m.freeze=0;
   if(!initial){
@@ -1046,11 +1106,11 @@ function damageGuard(b,m,amount,pulse){
   b.pop(m.x,m.y-m.r*.55,'破防！傷害 +35%','#ffe080');
 }
 
-// Low, solid terrain. Shots and airborne enemies stay above it.
+// Solid terrain. Low boss attacks hit the cover, ordinary shots fly above it.
 function stageBlocks(map,wave){
   const layout=[
     [240,224,0,0],[182,251,55,1],[300,220,-58,0],[238,254,-85,1],[290,244,32,1],
-    [184,223,-76,1],[218,252,75,0],[256,221,-36,1],[293,229,86,0],[243,249,0,1]
+    [184,223,-76,1],[218,252,75,0],[256,221,-36,1],[293,229,86,0],[243,249,0,1],[206,225,66,1],[263,268,-12,0],[308,242,-80,1]
   ][map];
   const [x,y,offset,flip]=layout,blocks=[];
   function pair(cx,cy,w,h,skin){
@@ -1084,7 +1144,7 @@ function mend(b,wait){
   b.gaps=[];b.floorClock=wait;b.floorState='solid';
 }
 function chooseTiles(b){
-  const count=Math.min(8,4+Math.floor((b.wave-1)/2)+(b.phase==='boss'?1:0));
+  const count=4+Math.floor(Math.random()*5);
   const living=b.living();
   if(!living.length)return [];
   const cells=[];
@@ -1103,6 +1163,11 @@ function chooseTiles(b){
   for(let j=0;j<count*2&&selected.length<count;j++){
     const q=(b.floorRound+j)%4;
     take({x:rand(128,575)+(q%2)*575,y:rand(176,362)+Math.floor(q/2)*214});
+  }
+  while(selected.length<count){
+    const candidates=cells.filter(g=>selected.every(h=>dist(g,h)>104));
+    if(!candidates.length)break;
+    selected.push(candidates[Math.floor(rand(0,candidates.length))]);
   }
   b.floorRound++;return selected;
 }
@@ -1128,10 +1193,10 @@ function settlePlayer(b,p){
   fitActor(b,p);
   if(threatened(b)){walls(p,b.quake);fitActor(b,p);}
   const g=gapAt(b,p);
-  if(!g||p.dash>0)return;
-  cancelPush(p);safeLand(b,p,g);
+  if(!g||p.dash>0||p.fall>0)return;
+  cancelPush(p);p.fallX=g.x;p.fallY=g.y;safeLand(b,p,g);
   if(!p.hp)return;
-  p.think=0;p.stumble=.22;
+  p.think=0;p.stumble=0;p.fall=.61;p.moving=false;
   const damage=Math.min(32,16+Math.floor(b.wave*.9));
   b.ring(g.x,g.y,'#ffa056',57,.35);b.particles(g.x,g.y,'#ff985f',13);
   if(!p.fallLock&&!p.shield){b.sound('sink');b.hurt(p,damage,false,'墜落 ');p.fallLock=1.25;}
@@ -1315,7 +1380,7 @@ const domains=[
  ['荊棘囚籠','藤圈逐漸縮小，從沒有尖刺的缺口離開。','#b2fa66'],
  ['黃沙颶風','風沙遮眼，避開沙堆，進綠圈躲颶風。','#ffcc64'],
  ['無影落雷','落雷沒有範圍提示，聽到雷聲立即移動。','#a5cfff'],
- ['日蝕龍焰','三束龍焰繞魔王旋轉，順著空隙移動。','#ff6696'],
+ ['日蝕龍焰','龍焰會旋轉，躲在路障背後避開光束。','#ff6696'],
  ['滅頂巨浪','躲進路障背浪側的小藍圈，每圈限一人。','#63fbff'],
  ['星核坍縮','引力拉向中心，衝刺穿過收縮的光環。','#fce784']
 ];
@@ -1361,7 +1426,7 @@ function castDomain(b,m){
   b.pop(m.x,m.y-m.r*.4,domains[k][0],domains[k][2]);
 }
 function shiftHero(b,p,vx,vy,dt){
-  if(p.shield>0||p.dash>0||p.hp<=0)return;
+  if(protectedNow(b,p)||p.dash>0||p.hp<=0)return;
   p.x+=vx*dt;p.y+=vy*dt;settlePlayer(b,p);
 }
 function domainTick(b,dt){
@@ -1379,7 +1444,8 @@ function domainTick(b,dt){
   const k=r.k,t=r.age+=dt,dir=r.dir;
   const hit=(p,value)=>{if(p.hp>0&&!p.dash)b.hurt(p,value+Math.min(12,Math.floor(b.wave/3)));};
   const cycle=wait=>{if(t<r.next||m.freeze>0)return false;r.next=t+wait;r.n++;return true;};
-  const phase=m.rage?1.12:1;
+  const phase=m.chain?1.45:m.rage?1.12:1;
+  if(k>=12)return extraDomain(b,r,m,dt,pl,hit,cycle);
   switch(k){
     case 0:
       for(const s of r.items){
@@ -1450,7 +1516,7 @@ function domainTick(b,dt){
       if(sweep){b.sound('sand');b.shake=7;b.ring(640,398,'#ffdf72',711,.51);}
       for(const p of pl){
         if(p.shield||p.hp<=0)continue;
-        if((r.gust>0||sweep)&&coverAt(p,r)){
+        if(hasStation(b,p)){
           if(sweep){p.safe=Math.max(p.safe,.58);b.pop(p.x,p.y,'避風成功','#94ffd8');}
           continue;
         }
@@ -1479,10 +1545,15 @@ function domainTick(b,dt){
       r.items=r.items.filter(z=>t-z.at<.32);break;
     case 9:
       r.x=m.x;r.y=m.y;r.angle+=dir*dt*(.72+.12*m.tier);
+      r.reach=[0,1,2].map(j=>{
+        const a=r.angle+TAU*j/3;
+        return coverDistance(b,r.x,r.y,Math.cos(a),Math.sin(a),1390,4);
+      });
       for(const p of pl){
         const d=dist(r,p),a=Math.atan2(p.y-r.y,p.x-r.x);
         const offset=(a-r.angle)*3;
-        if(t>.68&&d>m.r&&Math.abs(Math.atan2(Math.sin(offset),Math.cos(offset)))*d/3<21)hit(p,16);
+        const ray=((Math.round((a-r.angle)*3/TAU)%3)+3)%3;
+        if(t>.68&&d>m.r&&d<r.reach[ray]&&Math.abs(Math.atan2(Math.sin(offset),Math.cos(offset)))*d/3<21)hit(p,16);
       }break;
     case 10:{
       const u=clamp((t-.56)/2.74,0,1);
@@ -1509,7 +1580,7 @@ function domainAI(b,p){
     if(d<radius){x+=(p.x-s.x)*power/d;y+=(p.y-s.y)*power/d;}
   };
   if(!r||p.shield)return {x,y,burst};
-  if(r.k===7&&r.gust>0){
+  if(r.k===7){
     if(coverAt(p,r))return {hold:true};
     const goal=safeGoal(b,p,r);
     if(goal)return {x:clamp((goal.x-p.x)*.055,-3,3),y:clamp((goal.y-p.y)*.055,-3,3),burst:false};
@@ -1532,6 +1603,9 @@ function domainAI(b,p){
         burst=Math.abs(r.x-p.x)<82;
       }break;
     }
+    case 12:{const a=Math.atan2(p.y-r.y,p.x-r.x)+1.57*r.dir;x=2*Math.cos(a);y=2*Math.sin(a);
+      burst=r.items.some(s=>dist(p,r)<s.l+20&&Math.abs(turnDelta(s.a,a-1.57*r.dir))*dist(p,r)<45);break;}
+    case 13:case 14:for(const o of r.items)out(o,119,2.1);break;
     case 11:out(r,310,1.8);burst=Math.abs(dist(r,p)-r.radius)<57;break;
   }
   return {x,y,burst};
@@ -1552,13 +1626,13 @@ function edgePit(b,o,edge=0){
 }
 function cancelPush(p){p.pushTime=p.pushX=p.pushY=0;}
 function knockBack(b,p,a,length){
-  if(!p.hp||p.shield)return;
+  if(!p.hp||protectedNow(b,p))return;
   p.dash=0;p.pushTime=.34;p.pushX=Math.cos(a)*length;p.pushY=Math.sin(a)*length;
   p.think=0;
   b.particles(p.x,p.y,'#ffcc84',8,105);
 }
 function applyPush(b,p,dt){
-  if(p.shield){cancelPush(p);return;}
+  if(protectedNow(b,p)){cancelPush(p);return;}
   const step=Math.min(dt,p.pushTime);
   const part=(p.pushTime**2-(p.pushTime-step)**2)/(.34**2);
   const count=Math.max(1,Math.ceil(Math.hypot(p.pushX,p.pushY)*part/7));
@@ -1584,7 +1658,7 @@ function wavePads(b,dir){
 function activePads(b){
   if(threatened(b))return b.quake;
   const r=b.domain;
-  if(r&&((r.k===7&&r.gust>0)||(r.k===10&&r.age<3.3)))return r;
+  if(r&&((r.k===7)||(r.k===10&&r.age<3.3)))return r;
   return null;
 }
 // Keep the first occupant until they leave. Break a simultaneous tie by distance, then slot.
@@ -1592,9 +1666,10 @@ function claimPads(b,event){
   if(!event)return;
   const living=b.living();
   for(const c of event.covers){
-    const inside=living.filter(p=>dist(c,p)<=c.r);
+    const inside=living.filter(p=>!p.fall&&dist(c,p)<=c.r);
     let winner=inside.find(p=>p.id===c.occupant)||nearest(c,inside);
     c.occupant=winner?.id??null;
+    if(winner)clearForce(winner);
     for(const p of inside){
       if(p===winner||p.dash||p.pushTime>0)continue;
       const a=dist(p,c)>.01?Math.atan2(p.y-c.y,p.x-c.x):Math.atan2(-p.dy,-p.dx);
@@ -1605,6 +1680,24 @@ function claimPads(b,event){
 }
 function safeGoal(b,p,event){
   if(!event.goals)event.goals={};
+  // Assign separate shelters before moving. Minimise the longest run in a clustered squad.
+  if(event===b.quake&&!Object.keys(event.goals).length){
+    const bots=b.players.filter(o=>o.cpu&&o.hp>0&&!o.fall&&!coverAt(o,event)&&o.shield<=event.t);
+    const open=event.covers.filter(c=>c.occupant==null&&!b.players.some(o=>o.hp>0&&!o.fall&&dist(o,c)<=c.r));
+    const plan={};let cost=Infinity;
+    function assign(i,sum,worst){
+      if(sum+worst*2>=cost)return;
+      if(i===bots.length){event.goals={...plan};cost=sum+worst*2;return;}
+      const bot=bots[i];
+      for(const c of open){
+        const index=event.covers.indexOf(c);
+        if(Object.values(plan).includes(index))continue;
+        const distance=dist(c,bot)+(clearSegment(b,bot,c)?0:52);
+        plan[bot.id]=index;assign(i+1,sum+distance,Math.max(worst,distance));delete plan[bot.id];
+      }
+    }
+    if(open.length>=bots.length)assign(0,0,0);
+  }
   const free=c=>c.occupant==null||c.occupant===p.id;
   const assigned=event.covers[event.goals[p.id]];
   if(assigned&&free(assigned))return assigned;
@@ -1614,4 +1707,155 @@ function safeGoal(b,p,event){
   return goal;
 }
 
-module.exports={Battle,roles,maps,upgrades,traits,signatures,roleSkills,milestones,domains};
+// Resolve the station owner on the host. A visual overlap with a claimed circle is not enough.
+const deflectSpan=1.25,deflectDelay=14;
+function hasStation(b,p){
+  const pad=activePads(b);
+  return !!(pad&&p.hp>0&&!p.fall&&pad.covers.some(c=>c.occupant===p.id&&dist(p,c)<=c.r));
+}
+function protectedNow(b,p){return p.shield>0||hasStation(b,p);}
+function clearForce(p){
+  cancelPush(p);p.slow=p.frost=p.ice=0;
+}
+function supportDefense(b,inputs,dt){
+  claimPads(b,activePads(b));
+  for(const p of b.players){
+    p.deflectCD=Math.max(0,p.deflectCD-dt);
+    if(p.hp<=0||p.fall>0||p.deflectCD>0||p.shield>0||hasStation(b,p))continue;
+    const risk=threatened(b)?b.quake.t:b.domain?.gust;
+    const use=p.cpu?(risk>0&&risk<.22):inputs[p.id]?.defend;
+    if(!use)continue;
+    p.shield=deflectSpan;p.deflectCD=deflectDelay;clearForce(p);
+    b.sound('guard');b.ring(p.x,p.y,'#69faff',74,.36);
+    b.pop(p.x,p.y-30,'防禦 1.25 秒','#83ffda');
+  }
+}
+// Slab intersection gives the same stopping point for the damage test and the rendered beam.
+function coverDistance(b,x,y,dx,dy,limit,pad=0){
+  let result=limit;
+  for(const c of b.blocks){
+    let lo=0,hi=result;
+    const w=c.w+pad,h=c.h+pad;
+    if(Math.abs(dx)<1e-8){if(Math.abs(x-c.x)>w)continue;}
+    else{
+      const u=(c.x-x-w)/dx,v=(c.x-x+w)/dx;
+      lo=Math.max(lo,Math.min(u,v));hi=Math.min(hi,Math.max(u,v));
+    }
+    if(lo>hi)continue;
+    if(Math.abs(dy)<1e-8){if(Math.abs(y-c.y)>h)continue;}
+    else{
+      const u=(c.y-y-h)/dy,v=(c.y-y+h)/dy;
+      lo=Math.max(lo,Math.min(u,v));hi=Math.min(hi,Math.max(u,v));
+    }
+    if(lo<=hi&&lo>1e-6)result=lo;
+  }
+  return result;
+}
+function clipBolt(b,s,dt){
+  const length=Math.hypot(s.vx,s.vy)*dt;if(!length)return false;
+  const dx=s.vx*dt/length,dy=s.vy*dt/length;
+  const stop=coverDistance(b,s.x,s.y,dx,dy,length+.001,6);
+  if(stop>length)return false;
+  s.x+=stop*dx;s.y+=stop*dy;s.life=0;
+  b.ring(s.x,s.y,'#ffdf80',16,.13);b.particles(s.x,s.y,'#ffe482',4,72);return true;
+}
+function furyHit(m,damage){
+  if(m.kind==='boss'&&!m.chain)m.fury=Math.min(100,m.fury+Math.max(0,damage)*72/m.maxHp);
+}
+function furyStep(b,m,dt){
+  if(m.chain||m.locked||m.hp<=0)return;
+  m.fury=Math.min(100,m.fury+(m.rage?13:b.final?11:9)*dt);
+  if(m.fury<100)return;
+  m.chain=b.final?3:2;
+  m.fire=Math.min(m.fire,.18);m.leap=Math.min(m.leap,1.18);
+  b.pop(m.x,m.y-42,'怒氣爆發  ×'+m.chain,'#ff9862');
+  b.ring(m.x,m.y,'#ff522d',158,.53);b.sound('alarm');
+}
+
+// Only a living competitor earns points. Ties share the same position.
+function earnedDamage(p,amount){
+  if(p.hp<=0||amount<=0)return;
+  p.pointsRemainder+=amount;
+  const n=Math.floor(p.pointsRemainder/5);p.pointsRemainder-=n*5;p.score+=n;
+}
+function rankRows(players,byStage=false){
+  const diff=byStage?(a,b)=>b.stages-a.stages||b.score-a.score:(a,b)=>b.score-a.score||b.stages-a.stages;
+  const rows=[...players].sort(diff);
+  let rank=0;
+  return rows.map((p,i)=>{
+    if(!i||diff(p,rows[i-1]))rank=i+1;
+    return {...p,place:rank};
+  });
+}
+function finishContest(b){
+  b.state='over';const rows=rankRows(b.players);
+  b.winner=rows[1]?.place===1?null:b.players[rows[0].id];
+  b.sound(b.winner&&!b.winner.cpu?'win':'over');
+}
+function mostUrgent(b,medic){
+  const candidates=b.players.filter(p=>p.hp>0&&p.hp<p.max*(p.cpu?.67:.85)&&!p.fall);
+  return candidates.sort((a,c)=>Number(a.cpu)-Number(c.cpu)||a.hp/a.max-c.hp/c.max)[0];
+}
+function cpuMedic(b,p,dt){
+  if(p.role!==2||!p.cpu||b.race||!p.hp||b.phase==='clear'||b.phase==='warning')return;
+  p.medWait=Math.max(0,p.medWait-dt);
+  if(p.medWait||b.aidTimer>b.time)return;
+  const target=mostUrgent(b,p);
+  if(!target||target.cpu)return;
+  repairPulse(b,p,target,8);p.medWait=7;b.aidTimer=b.time+7;
+  b.pop(target.x,target.y-28,'醫療支援','#8effcf');b.sound('pickup');
+}
+function reserveKit(b,p,d){
+  return d.key==='repair'&&p.cpu&&!b.race&&p.hp>p.max*.25&&b.players.some(q=>!q.cpu&&q.hp>0&&q.hp<q.max*.7&&dist(q,d)<285);
+}
+traits.push(
+ ['擺錘回力','三顆銅彈飛回原路，別急著折返。'],['發條突進','先側移躲開直衝，再避開兩側的飛針。'],
+ ['停時地雷','放下延遲爆炸的齒輪，離開金圈。'],['齒輪連發','兩圈彎曲飛彈旋轉，穿過空隙。'],
+ ['晶霜碎片','散射四道冰彈，碰觸會減速。'],['折射衝撞','沿直線衝刺，終點會留下冰霜。'],
+ ['水晶折鏡','披甲後射出會反彈的晶片。'],['菱鏡封鎖','腳下與四周出現晶簇，往斜角走。'],
+ ['鬼步穿牆','短暫隱形，消失前留下兩顆追蹤燈。'],['狐火突襲','衝過後留下鬼火，別沿著軌跡走。'],
+ ['妖鼓震盪','推開近身玩家，小心邊緣的坑洞。'],['百鬼夜行','招引兩側燈火從背後夾擊。']
+);
+signatures.push(['逆時齒輪','避開轉動的長短指針。'],['晶簇散射','側移躲過三面晶片。'],['千燈飛焰','在扇形彈幕間穿梭。']);
+domains.push(
+ ['末日鐘擺','雙針反向旋轉，可躲在路障後面。','#ffce65'],
+ ['碎晶迴廊','晶柱會整排炸開，穿過沒有晶簇的缺口。','#73fcff'],
+ ['鬼火遊行','紫紅燈籠上下擺動，從燈隙穿過。','#ff82ad']
+);
+function extraDomain(b,r,m,dt,pl,hit,cycle){
+  const t=r.age;
+  if(r.k===12){
+    r.x=640;r.y=398;
+    r.items=[{a:r.dir*t*1.38,l:462},{a:-r.dir*t*.92+2.5,l:280}];
+    for(const arm of r.items)arm.l=coverDistance(b,r.x,r.y,Math.cos(arm.a),Math.sin(arm.a),arm.l,3);
+    if(t>.85)for(const arm of r.items){
+      const dx=Math.cos(arm.a),dy=Math.sin(arm.a);
+      for(const p of pl){
+        const u=clamp((p.x-r.x)*dx+(p.y-r.y)*dy,20,arm.l);
+        if(Math.hypot(p.x-r.x-u*dx,p.y-r.y-u*dy)<22)hit(p,17);
+      }
+    }
+  }
+  if(r.k===13){
+    if(cycle(1.3)){
+      const target=pl[(r.n-1)%pl.length],vertical=r.n%2===1;
+      const n=vertical?7:15,skip=(r.n*3+1)%n;
+      for(let i=0;i<n;i++)if(i!==skip){
+        r.items.push({x:vertical?target.x:115+i*75,y:vertical?173+i*75:target.y,start:t});
+      }
+      b.sound('crystal');
+    }
+    r.items=r.items.filter(c=>t-c.start<1.37);
+    for(const c of r.items)if(t-c.start>.82)for(const p of pl)if(dist(p,c)<43)hit(p,16);
+  }
+  if(r.k===14){
+    const u=1-Math.abs((t*.345)%2-1);
+    r.items=Array.from({length:5},(_,i)=>({
+      x:640+r.dir*(1190*u-595)+Math.sin(i*2+t*4)*41,
+      y:147+i*125+38*Math.sin(t*3.4+i*.55)
+    }));
+    for(const c of r.items)for(const p of pl)if(t>.38&&dist(p,c)<40)hit(p,18);
+  }
+}
+
+module.exports={Battle,roles,maps,upgrades,traits,signatures,roleSkills,milestones,domains,routesPool,rankRows};

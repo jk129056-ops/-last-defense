@@ -7,7 +7,7 @@ if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(Number(process.v
   read -r "?按 Enter 關閉。"
   exit 1
 fi
-if [[ ! -f index.html || ! -f server.cjs || ! -f engine.cjs ]]; then
+if [[ ! -f index.html || ! -f server.cjs || ! -f engine.cjs || ! -f store.cjs || ! -f league.cjs ]]; then
   print "找不到遊戲檔案。請解壓縮整個資料夾，將啟動檔和遊戲檔放在一起。"
   read -r "?按 Enter 關閉。"
   exit 1
