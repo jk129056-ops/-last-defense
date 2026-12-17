@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: lastline-tw
+    runtime: node
+    region: singapore
+    plan: 0.5c-512mb
+    buildCommand: npm run check
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: PUBLIC_MODE
+        value: "1"
+      - key: NODE_VERSION
+        value: "24"
+      - key: LEAGUE_FILE
+        value: /var/data/league.json
+    disk:
+      name: lastline-data
+      mountPath: /var/data
+      sizeGB: 1
